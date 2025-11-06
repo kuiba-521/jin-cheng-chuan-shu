@@ -1,0 +1,88 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <string.h>
+
+#define BUFFER_SIZE 4096  // 缓冲区大小（4KB，适配磁盘IO）
+#define SRC_FILE "source.txt"   // 源文件
+#define DEST_FILE "dest.txt"    // 目标文件
+
+int main() {
+    int pipe_fd[2];  // 匿名管道：pipe_fd[0]读端，pipe_fd[1]写端
+    pid_t pid;
+    int src_fd, dest_fd;
+    ssize_t read_len, write_len;
+    char buf[BUFFER_SIZE];
+
+    // 1. 创建匿名管道（必须在fork前创建，否则子进程无法继承）
+    if (pipe(pipe_fd) == -1) {
+        perror("pipe create failed");
+        exit(1);
+    }
+
+    // 2. 创建子进程
+    pid = fork();
+    if (pid == -1) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    // ------------------- 父进程：读源文件 → 写管道 -------------------
+    if (pid > 0) {
+        close(pipe_fd[0]);  // 父进程只写，关闭读端（单向通信）
+
+        // 打开源文件（只读模式）
+        src_fd = open(SRC_FILE, O_RDONLY);
+        if (src_fd == -1) {
+            perror("open source file failed");
+            exit(1);
+        }
+
+        // 循环：读文件 → 写管道
+        while ((read_len = read(src_fd, buf, BUFFER_SIZE)) > 0) {
+            // 确保所有数据都写入管道（避免部分写入）
+            write_len = write(pipe_fd[1], buf, read_len);
+            if (write_len == -1) {
+                perror("write pipe failed");
+                break;
+            }
+        }
+
+        printf("父进程：文件读取并写入管道完成\n");
+        // 关闭资源（关闭写端后，子进程read会返回0，感知EOF）
+        close(src_fd);
+        close(pipe_fd[1]);
+        wait(NULL);  // 等待子进程处理完成
+    }
+
+    // ------------------- 子进程：读管道 → 写目标文件 -------------------
+    else {
+        close(pipe_fd[1]);  // 子进程只读，关闭写端（单向通信）
+
+        // 打开/创建目标文件（只写+创建+清空，权限0644）
+        dest_fd = open(DEST_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (dest_fd == -1) {
+            perror("open dest file failed");
+            exit(1);
+        }
+
+        // 循环：读管道 → 写文件（read返回0表示父进程写端已关闭）
+        while ((read_len = read(pipe_fd[0], buf, BUFFER_SIZE)) > 0) {
+            write_len = write(dest_fd, buf, read_len);
+            if (write_len == -1) {
+                perror("write dest file failed");
+                break;
+            }
+        }
+
+        printf("子进程：管道数据读取并写入目标文件完成\n");
+        // 关闭资源
+        close(dest_fd);
+        close(pipe_fd[0]);
+    }
+
+    return 0;
+}
